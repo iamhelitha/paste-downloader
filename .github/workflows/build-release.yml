@@ -1,0 +1,79 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Build executable
+        run: |
+          pyinstaller --onefile --noconsole --name "Paste Downloader" paste_downloader.py
+
+      - name: Verify build
+        run: |
+          if (Test-Path "dist/Paste Downloader.exe") {
+            $size = (Get-Item "dist/Paste Downloader.exe").Length / 1MB
+            Write-Host "Build successful! Size: $([math]::Round($size, 2)) MB"
+          } else {
+            Write-Error "Build failed - exe not found"
+            exit 1
+          }
+
+      - name: Get version
+        id: version
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            echo "VERSION=${{ github.event.inputs.version }}" >> $env:GITHUB_OUTPUT
+          } else {
+            $tag = "${{ github.ref_name }}"
+            echo "VERSION=$tag" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.VERSION }}
+          name: Paste Downloader ${{ steps.version.outputs.VERSION }}
+          body: |
+            ## Paste Downloader ${{ steps.version.outputs.VERSION }}
+
+            ### Download
+            - **`Paste.Downloader.exe`** — standalone Windows executable, no Python needed
+
+            ### What's included
+            - PrivateBin v2 paste decryption
+            - Automatic download link extraction
+            - fuckingfast.co URL resolution (Cloudflare bypass via curl_cffi)
+            - Progress tracking with retry logic
+          files: dist/Paste Downloader.exe
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
