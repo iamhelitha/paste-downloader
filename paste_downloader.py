@@ -2,8 +2,10 @@
 """
 Paste Downloader
 Decrypts PrivateBin pastes, extracts download links, downloads files.
-Requires:  pip install requests cryptography
+Requires:  pip install -r requirements.txt
 """
+
+from __future__ import annotations  # `list[str]` / `X | None` on Python 3.8+
 
 import base64
 import json
@@ -292,10 +294,133 @@ def _resolve_fuckingfast(url: str) -> str:
 def resolve_download_url(url: str) -> str:
     """If *url* is a page link that needs resolving, return the direct
     download URL.  Otherwise return *url* unchanged."""
-    host = urlparse(url).netloc.lower()
+    host = urlparse(url).netloc.lower().split(":")[0]
+    if host.startswith("www."):
+        host = host[4:]
     if host in _RESOLVE_HOSTS:
         return _resolve_fuckingfast(url)
     return url
+
+
+# ── downloading ───────────────────────────────────────────────────
+
+
+class _Stopped(Exception):
+    """Raised inside a download when the user presses Stop."""
+
+
+def _fmt_eta(seconds: float) -> str:
+    seconds = int(seconds)
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def download_file(
+    url: str,
+    dest: Path,
+    name: str,
+    on_progress=None,
+    should_stop=lambda: False,
+) -> tuple[str, bool]:
+    """
+    Download *url* into *dest*, resuming a previous partial download.
+
+    Data goes to ``<name>.part`` (name from the original URL, so it is the
+    same on every attempt) and is renamed to the final name only once the
+    file is complete.  A stopped or failed download keeps its ``.part``
+    file, and the next attempt asks the server for just the missing bytes.
+
+    *on_progress(downloaded, total_bytes, bytes_per_sec)* is called
+    periodically; *total_bytes* is 0 when unknown.
+
+    Returns ``(final_name, skipped)``.
+    """
+    dl_url = resolve_download_url(url)
+    part = dest / (name + ".part")
+    offset = part.stat().st_size if part.exists() else 0
+
+    # identity encoding: byte ranges and Content-Length then refer to the
+    # file itself, not a gzip-compressed form of it
+    headers = {**HEADERS, "Accept-Encoding": "identity"}
+    if offset:
+        headers["Range"] = f"bytes={offset}-"
+
+    with requests.get(
+        dl_url, headers=headers, stream=True, timeout=60, allow_redirects=True,
+    ) as r:
+        if r.status_code == 416 and offset:
+            # range not satisfiable: our partial is bad or oversized
+            part.unlink()
+            raise RuntimeError("server rejected resume; restarting file")
+        r.raise_for_status()
+
+        # Content-Disposition from the file server wins; otherwise keep the
+        # name from the *original* page URL (not the resolved CDN URL)
+        cd_name = _name_from_content_disposition(
+            r.headers.get("Content-Disposition", "")
+        )
+        if cd_name:
+            name = safe_filename(cd_name)
+        final = dest / name
+        if final.exists():
+            part.unlink(missing_ok=True)  # stale leftover of a finished file
+            return name, True
+
+        # guard: if the host returned an HTML page, don't save it as a .rar
+        if "text/html" in r.headers.get("Content-Type", ""):
+            raise RuntimeError(
+                "Host returned a web page instead of a file — "
+                "this download host may need a browser."
+            )
+
+        try:
+            length = int(r.headers.get("Content-Length", 0))
+        except ValueError:
+            length = 0
+
+        if r.status_code == 206:
+            m = re.match(
+                r"bytes\s+(\d+)-\d+/(\d+|\*)",
+                r.headers.get("Content-Range", ""),
+            )
+            if not m or int(m.group(1)) != offset:
+                part.unlink(missing_ok=True)
+                raise RuntimeError("server sent an unexpected byte range")
+            total_bytes = int(m.group(2)) if m.group(2) != "*" else 0
+            mode = "ab"
+        else:
+            # 200: server ignored the Range header — start from scratch
+            offset = 0
+            total_bytes = length
+            mode = "wb"
+
+        downloaded = offset
+        session_bytes = 0
+        started = last_update = time.monotonic()
+        with open(part, mode) as f:
+            for chunk in r.iter_content(chunk_size=512 * 1024):
+                if should_stop():
+                    raise _Stopped()
+                if not chunk:
+                    continue
+                f.write(chunk)
+                downloaded += len(chunk)
+                session_bytes += len(chunk)
+                now = time.monotonic()
+                if on_progress and now - last_update >= 0.25:
+                    last_update = now
+                    speed = session_bytes / max(now - started, 1e-6)
+                    on_progress(downloaded, total_bytes, speed)
+
+    if total_bytes and downloaded != total_bytes:
+        if downloaded > total_bytes:
+            part.unlink(missing_ok=True)  # corrupt; don't resume from it
+        raise RuntimeError(
+            f"incomplete download ({downloaded} of {total_bytes} bytes)"
+        )
+    os.replace(part, final)
+    return name, False
 
 
 # ── GUI ────────────────────────────────────────────────────────────
@@ -311,6 +436,17 @@ class App(tk.Tk):
         self._stop_flag = False
         self._downloading = False
         self._build_ui()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _on_close(self):
+        if self._downloading and not messagebox.askyesno(
+            "Download in progress",
+            "A download is still running. Quit anyway?\n\n"
+            "The partial file is kept and will resume next time.",
+        ):
+            return
+        self._stop_flag = True
+        self.destroy()
 
     # ── helpers for thread-safe UI updates ──
 
@@ -548,7 +684,7 @@ class App(tk.Tk):
         if self._stop_flag:
             self._set_status(
                 f"Stopped. {done}/{total} file(s) processed. "
-                f"Click Download All to continue."
+                f"Click Download All to resume."
             )
             return
 
@@ -569,96 +705,32 @@ class App(tk.Tk):
     def _download_one(
         self, url: str, dest: Path, idx: int, total: int, name: str,
     ) -> str:
-        """
-        Download a single file with progress updates.
-        Writes to <name>.part and renames it only once complete.
-        Returns the final file name.
-        """
-        # resolve page URLs (e.g. fuckingfast.co) to direct download links
+        """Download one file via download_file(), reporting progress to the UI."""
         self._set_status(f"[{idx}/{total}] Resolving: {name}")
-        dl_url = resolve_download_url(url)
 
-        with requests.get(
-            dl_url, headers=HEADERS, stream=True, timeout=60, allow_redirects=True,
-        ) as r:
-            r.raise_for_status()
-
-            # Content-Disposition from the file server wins; fall back to
-            # the *original* page URL (not the resolved CDN URL) for the name
-            cd_name = _name_from_content_disposition(
-                r.headers.get("Content-Disposition", "")
-            )
-            if cd_name:
-                name = safe_filename(cd_name)
-            else:
-                name = filename_for(url)  # original page URL
-            final = dest / name
-            if final.exists():
-                self._set_status(f"[{idx}/{total}] Skipped (exists): {name}")
-                return name
-
-            content_type = r.headers.get("Content-Type", "")
-            try:
-                total_bytes = int(r.headers.get("Content-Length", 0))
-            except ValueError:
-                total_bytes = 0
-            # with gzip etc., Content-Length is the compressed size
-            check_size = total_bytes and not r.headers.get("Content-Encoding")
-
-            # guard: if the host returned an HTML page, don't save it as a .rar
-            if "text/html" in content_type:
-                raise RuntimeError(
-                    "Host returned a web page instead of a file — "
-                    "this download host may need a browser."
+        def progress(done: int, size: int, speed: float):
+            mb = done / 1_048_576
+            rate = f"{speed / 1_048_576:.1f} MB/s"
+            if size:
+                pct = done / size * 100
+                eta = _fmt_eta((size - done) / speed) if speed > 0 else "--:--"
+                self._set_status(
+                    f"[{idx}/{total}] {name}  —  {pct:.0f}%  "
+                    f"({mb:.1f} / {size / 1_048_576:.1f} MB)  "
+                    f"{rate}  ETA {eta}"
                 )
+                self._set_progress(idx - 1 + done / size)
+            else:
+                self._set_status(f"[{idx}/{total}] {name}  —  {mb:.1f} MB  {rate}")
 
-            part = dest / (name + ".part")
-            downloaded = 0
-            last_update = 0.0
-            try:
-                with open(part, "wb") as f:
-                    for chunk in r.iter_content(chunk_size=512 * 1024):
-                        if self._stop_flag:
-                            raise _Stopped()
-                        if not chunk:
-                            continue
-                        f.write(chunk)
-                        downloaded += len(chunk)
-                        now = time.monotonic()
-                        if now - last_update >= 0.25:  # don't flood the UI
-                            last_update = now
-                            mb = downloaded / 1_048_576
-                            if total_bytes:
-                                pct = downloaded / total_bytes * 100
-                                mb_total = total_bytes / 1_048_576
-                                self._set_status(
-                                    f"[{idx}/{total}] {name}  —  "
-                                    f"{pct:.0f}%  ({mb:.1f} / {mb_total:.1f} MB)"
-                                )
-                            else:
-                                self._set_status(
-                                    f"[{idx}/{total}] {name}  —  {mb:.1f} MB"
-                                )
-
-                if check_size and downloaded != total_bytes:
-                    raise RuntimeError(
-                        f"incomplete download ({downloaded} of "
-                        f"{total_bytes} bytes)"
-                    )
-                os.replace(part, final)
-            finally:
-                # remove the partial file on any failure or stop
-                if part.exists():
-                    try:
-                        part.unlink()
-                    except OSError:
-                        pass
-
-        return name
-
-
-class _Stopped(Exception):
-    """Raised inside a download when the user presses Stop."""
+        final_name, skipped = download_file(
+            url, dest, name,
+            on_progress=progress,
+            should_stop=lambda: self._stop_flag,
+        )
+        if skipped:
+            self._set_status(f"[{idx}/{total}] Skipped (exists): {final_name}")
+        return final_name
 
 
 # ── entry point ────────────────────────────────────────────────────

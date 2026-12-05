@@ -21,7 +21,7 @@ echo [OK] Python found.
 
 :: Install build dependencies
 echo [..] Installing dependencies (this may take a minute)...
-python -m pip install --quiet --upgrade requests cryptography pyinstaller >nul 2>&1
+python -m pip install --quiet --upgrade -r requirements.txt pyinstaller >nul 2>&1
 if %errorlevel% neq 0 (
     echo [WARN] Some pip installs had warnings, continuing...
 ) else (

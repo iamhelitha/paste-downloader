@@ -23,7 +23,7 @@ echo [OK] Python found.
 
 :: Install dependencies
 echo [..] Installing dependencies...
-python -m pip install --quiet --upgrade requests cryptography >nul 2>&1
+python -m pip install --quiet --upgrade -r "%~dp0requirements.txt" >nul 2>&1
 if %errorlevel% neq 0 (
     echo [WARN] pip install had issues, trying anyway...
 ) else (

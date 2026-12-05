@@ -12,7 +12,23 @@ on:
         default: 'v1.0.0'
 
 jobs:
+  test:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        python-version: ['3.9', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Run tests
+        run: python -m pytest -q
+
   build:
+    needs: test
     runs-on: windows-latest
     permissions:
       contents: write
@@ -71,9 +87,12 @@ jobs:
             - PrivateBin v2 paste decryption
             - Automatic download link extraction
             - fuckingfast.co URL resolution (Cloudflare bypass via curl_cffi)
-            - Progress tracking with retry logic
+            - Progress tracking (speed / ETA) with retry logic
+            - Resumable downloads (Stop and Download All again picks up where it left off)
           files: dist/Paste Downloader.exe
           draft: false
-          prerelease: false
+          # published as a pre-release; promote it to a full release
+          # on GitHub once the exe has been tested
+          prerelease: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
