@@ -1,12 +1,18 @@
+# Python
 __pycache__/
 *.pyc
 *.pyo
 *.egg-info/
+venv/
+.env
+.pytest_cache/
+
+# build.bat / PyInstaller output (build/, dist/, "Paste Downloader.spec",
+# and the "Paste Downloader.exe" copied next to build.bat)
 dist/
 build/
 *.spec
 *.exe
-.env
-venv/
-.pytest_cache/
+
+# unfinished downloads
 *.part

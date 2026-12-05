@@ -1,9 +1,14 @@
+![Paste Downloader](docs/images/cover.png)
+
 # Paste Downloader
 
 A Windows GUI tool that decrypts [PrivateBin](https://privatebin.info/) pastes, extracts download links, and downloads all files with progress tracking.
 
+[![Tests](https://github.com/iamhelitha/paste-downloader/actions/workflows/ci.yml/badge.svg)](https://github.com/iamhelitha/paste-downloader/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/iamhelitha/paste-downloader?include_prereleases)](../../releases)
 ![Python](https://img.shields.io/badge/Python-3.9%2B-blue)
 ![License](https://img.shields.io/badge/License-MIT-green)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
 
 ## Features
 
@@ -13,12 +18,18 @@ A Windows GUI tool that decrypts [PrivateBin](https://privatebin.info/) pastes, 
 - **Resumable downloads** — data goes to a `.part` file; Stop, a failed attempt, or closing the app keeps it, and the next run asks the server only for the missing bytes (HTTP Range)
 - **Safe file handling** — files get their final name only once complete; existing files are skipped
 - **Progress UI** — per-file percentage, speed and ETA, with a smooth overall progress bar
-- **Retry logic** — configurable retries with exponential backoff
+- **Retry logic** — up to 3 attempts per file, waiting a little longer after each failure
 - **Filename detection** — from Content-Disposition headers, URL paths, or fragments
 
-## Screenshot
+## Screenshots
 
-The app provides a simple tkinter GUI where you paste a PrivateBin URL, choose a download folder, and click to fetch and download all files.
+Paste a PrivateBin link, choose a folder and click **Fetch Links** to see every file in the paste:
+
+![Links fetched from a paste](docs/images/screenshot-fetched.png)
+
+Click **Download All**. Each file shows its progress, speed and time left; **Stop** keeps what's downloaded so far, and the next run resumes from there:
+
+![Downloading with speed and ETA](docs/images/screenshot-downloading.png)
 
 ## Quick Start
 
@@ -80,14 +91,18 @@ The exe will be in the `dist/` folder.
 3. **URL resolution**: For hosts like fuckingfast.co, resolves page URLs to direct CDN download links using the site's HTMX endpoint
 4. **Download**: Streams each file with progress tracking, writing to `.part` files and renaming on completion; an existing `.part` file is resumed with an HTTP `Range` request
 
-## Development
+## Contributing
+
+Contributions are welcome, whether it's a bug report, an idea, support for another download host, or a fix to the docs. You don't need to be an expert: if something didn't work for you, [opening an issue](../../issues/new) with what you tried already helps.
+
+To work on the code:
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest
 ```
 
-Pushing a `v*` tag runs the tests, builds the exe and publishes it as a **pre-release**; promote it to a full release on GitHub after testing.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to send a pull request, add a new download host, and update the screenshots.
 
 ## License
 
