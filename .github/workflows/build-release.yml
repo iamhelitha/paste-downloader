@@ -72,23 +72,15 @@ jobs:
             echo "VERSION=$tag" >> $env:GITHUB_OUTPUT
           }
 
+      - name: Release notes from CHANGELOG.md
+        run: python scripts/release_notes.py "${{ steps.version.outputs.VERSION }}" release-notes.md
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.VERSION }}
           name: Paste Downloader ${{ steps.version.outputs.VERSION }}
-          body: |
-            ## Paste Downloader ${{ steps.version.outputs.VERSION }}
-
-            ### Download
-            - **`Paste.Downloader.exe`** — standalone Windows executable, no Python needed
-
-            ### What's included
-            - PrivateBin v2 paste decryption
-            - Automatic download link extraction
-            - fuckingfast.co URL resolution (Cloudflare bypass via curl_cffi)
-            - Progress tracking (speed / ETA) with retry logic
-            - Resumable downloads (Stop and Download All again picks up where it left off)
+          body_path: release-notes.md
           files: dist/Paste Downloader.exe
           draft: false
           # published as a pre-release; promote it to a full release
